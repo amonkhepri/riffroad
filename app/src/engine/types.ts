@@ -23,7 +23,7 @@ export interface SongEntry {
   year?: number | null;
   /** Where the notes come from: "audio" (transcribed), "guitarpro", "synth", a plugin's… */
   source?: string;
-  /** A backing track to play along with. */
+  /** A recording is available. A Guitar Pro part without one can still be synthesized. */
   hasAudio?: boolean;
   maxDifficulty?: number;
   /** Phrase names in order of first appearance (rests aside). */

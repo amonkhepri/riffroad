@@ -94,6 +94,12 @@ beaucoup de notes. Pour une partition exacte, pose la tablature Guitar Pro du mo
 (`.gp3`/`.gp4`/`.gp5`) à côté du MP3 avec un nom proche : Riffroad prend ses notes et les cale
 sur l'enregistrement.
 
+**Peut-on écouter une tablature Guitar Pro sans MP3 ?** Oui. Dans l’application de bureau,
+choisis une partie pour en écouter un extrait à la guitare de synthèse. Tu entendras aussi
+cette partie en jeu et dans le Loop Trainer, avec ses silences. Les tablatures déjà importées
+fonctionnent telles quelles. Pour entendre l’enregistrement complet, place la tablature à
+côté du MP3 avec un nom proche et importe le MP3.
+
 **Faut-il le Real Tone Cable ?** Non. N'importe quelle interface audio marche ; choisis son
 entrée dans **Réglages → Audio & guitare**. Le câble, lui, est simplement trouvé tout seul.
 

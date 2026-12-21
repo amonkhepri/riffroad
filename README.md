@@ -88,6 +88,11 @@ distorted or layered guitars, where the AI misses many notes. For an exact chart
 Guitar Pro tab (`.gp3`/`.gp4`/`.gp5`) next to the MP3 with a similar name: Riffroad takes its
 notes and syncs them to the recording.
 
+**Can I hear a Guitar Pro tab without an MP3?** Yes. Select a part in the desktop app to
+preview it on a synthesized guitar. Play and Loop Trainer use the same part, including its
+rests. Tabs already in your library work as they are. For the full recording, put the tab
+beside a similarly named MP3 and import the MP3.
+
 **Do I need the Real Tone Cable?** No. Any audio interface works; pick its input in
 **Settings → Audio & guitar**. The cable is simply found on its own.
 
