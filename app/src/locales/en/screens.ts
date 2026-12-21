@@ -134,8 +134,8 @@ export const SCREENS: Record<string, string> = {
   '{n} temps : {old} devient {new}.': '{n} beats: {old} becomes {new}.',
   'Accords reconnus automatiquement depuis l’enregistrement, justes environ quatre temps sur cinq : majeur ou mineur, les deux comptent, tant que la fondamentale et la quinte sonnent.':
     'Chords recognised automatically from the recording, right on about four beats in five: major or minor, both count, as long as the root and the fifth ring.',
-  'Tablature seule': 'Tab only',
-  'Une tablature sans enregistrement : on joue sans la musique.':'A tab with no recording: you play without the music.',
+  'Tab synthé': 'Synth tab',
+  'Sans enregistrement, Riffroad joue les notes et les accords de la partie choisie avec une guitare de synthèse.': 'No recording is attached. Riffroad plays the selected part’s notes and chords on a synthesized guitar.',
   'Joués récemment': 'Recently played',
   'Titre': 'Title',
   'Artiste': 'Artist',

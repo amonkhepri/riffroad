@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aboutSource, chordLabel, COMPOSE_STYLES, EVERY_SONG, FIRST_TILES, fold, parseChord, partLabel, partMoves, partsOf, phraseMastery, playedPart, preferredPart, selectSongs, SOURCES, sourceOf, tileBatches, tuningsOf } from '../src/library';
+import { aboutSource, chordLabel, COMPOSE_STYLES, EVERY_SONG, FIRST_TILES, fold, parseChord, partLabel, partMoves, partsOf, phraseMastery, playedPart, preferredPart, previewPart, selectSongs, SOURCES, sourceOf, tileBatches, tuningsOf } from '../src/library';
 import { findSong, type SongEntry } from '../src/engine/types';
 import { emptyProgress, type Progress } from '../src/progress';
 
@@ -66,6 +66,23 @@ describe('library', () => {
     const composed = song('g', 'Silver Storm', 'Riffroad', { source: 'generated' });
     expect(sourceOf(composed)).toBe('riffroad');
     expect(aboutSource(composed)).toBe(SOURCES.riffroad.about);
+  });
+
+  it('previews the selected synthesized part, sharing only recorded previews', () => {
+    const lead = { ...SONGS[3], id: 'tab/lead' };
+    const rhythm = { ...lead, id: 'tab/rhythm', arrangement: 'Rhythm' };
+    expect(previewPart(lead, rhythm)).toBe(rhythm);
+    expect(previewPart(lead, lead)).toBe(lead);
+    expect(previewPart(SONGS[1], { ...rhythm, hasAudio: true })).toBe(SONGS[1]);
+    expect(previewPart(lead, SONGS[1])).toBe(SONGS[1]);
+    expect(previewPart(SONGS[1], rhythm)).toBe(rhythm);
+    expect(previewPart(lead, { ...rhythm, source: 'plugin' })).toBeNull();
+    expect(previewPart(lead, { ...rhythm, notes: 0, chords: 0 })).toBeNull();
+  });
+
+  it('explains synthesized playback only for unaccompanied Guitar Pro parts', () => {
+    expect(aboutSource(SONGS[3])).toContain('synthèse');
+    expect(aboutSource(SONGS[1])).toBe(SOURCES.tab.about);
   });
 
   it('composes in the five styles the engine writes', () => {

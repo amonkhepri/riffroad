@@ -122,6 +122,10 @@ pub fn render_with(voices: &[Voice], seconds: f64, sound: &GuitarSound, seed: u6
     }
     let loudest = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
     let scale = if loudest > 0.0 { sound.peak / loudest } else { 1.0 };
+    if sound.hum == 0.0 && sound.hiss == 0.0 {
+        out.iter_mut().for_each(|x| *x *= scale);
+        return out;
+    }
     let mut phase = 0.0f64;
     for x in out.iter_mut() {
         phase += TAU * sound.hum_hz / sr;

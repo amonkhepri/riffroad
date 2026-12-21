@@ -43,6 +43,12 @@ export function preferredPart(song: SongEntry, kind: string | null): SongEntry {
   return chords ?? parts.find((p) => kind && p.arrangementType === kind) ?? song;
 }
 
+/** Recorded parts share a preview. An unaccompanied tab sounds different for each part. */
+export function previewPart(main: SongEntry, part: SongEntry): SongEntry | null {
+  if (part.hasAudio !== false) return main.hasAudio === false ? part : main;
+  return part.source === 'guitarpro' && (part.notes > 0 || part.chords > 0) ? part : null;
+}
+
 /** Where a song's notes come from, which says how much to trust them. */
 export type SongSource = 'tab' | 'chart' | 'ai' | 'sheet' | 'riffroad';
 
@@ -68,7 +74,7 @@ export const SOURCES: Record<SongSource, { label: string; about: string }> = {
   tab: { label: t('Tablature'), about: t('Notes d’une tablature Guitar Pro, calées sur l’enregistrement.') },
   chart: { label: t('Chart'), about: t('Notes écrites à la main pour cet enregistrement (feedpak ou plugin).') },
   ai: { label: t('IA'), about: t('Notes transcrites automatiquement depuis l’enregistrement : il peut y avoir des erreurs.') },
-  sheet: { label: t('Tablature seule'), about: t('Une tablature sans enregistrement : on joue sans la musique.') },
+  sheet: { label: t('Tab synthé'), about: t('Sans enregistrement, Riffroad joue les notes et les accords de la partie choisie avec une guitare de synthèse.') },
   riffroad: { label: 'Riffroad', about: t('Composé et enregistré par Riffroad : les notes exactes de sa guitare, jouées sur de vraies guitares.') },
 };
 
@@ -542,10 +548,11 @@ export class Library {
   private openCard(main: SongEntry, tile: HTMLElement, part = preferredPart(main, this.partChoice)): void {
     this.chosenSong = main;
     this.chosen = part;
-    // Its arrangements share the recording: the preview goes on from one to another.
-    if (this.previewing !== main.id && main.hasAudio !== false) {
-      this.previewing = main.id;
-      this.hooks.preview?.(main);
+    const preview = previewPart(main, part);
+    const id = preview?.id ?? null;
+    if (this.previewing !== id) {
+      this.previewing = id;
+      this.hooks.preview?.(preview);
     }
     const song = part;
     this.grid().querySelectorAll('.song-tile.chosen').forEach((t) => t.classList.remove('chosen'));

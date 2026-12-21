@@ -1,6 +1,6 @@
 # Riffroad — État d'avancement
 
-_Dernière mise à jour : 2026-11-09 · Mac M1 Max, macOS 27.0.1, Rust 1.99.1, Python 3.11 (uv)_
+_Dernière mise à jour le 21 décembre 2026 · Version 0.10.0 du 9 novembre sur Mac M1 Max, macOS 27.0.1, Rust 1.99.1, Python 3.11 (uv)_
 
 | Étape | Contenu | État |
 |---|---|---|
@@ -16,6 +16,8 @@ _Dernière mise à jour : 2026-11-09 · Mac M1 Max, macOS 27.0.1, Rust 1.99.1, P
 ---
 
 ## Étape 6 — Mesurer, et mieux expliquer au joueur
+
+- **21 décembre 2026 — Écouter une tablature Guitar Pro sans enregistrement.** La bibliothèque fait entendre la partie choisie dès une attaque, même après un long silence. Le jeu et le Loop Trainer gardent les silences de la partition. Le moteur prépare la guitare de synthèse hors du fil audio, dans l’accordage choisi. Les pistes enregistrées gardent la priorité. Les tests couvrent le changement de partie, les accords, les silences, la transposition et le choix des pistes.
 
 - **9 novembre 2026 — Préparation de Riffroad 0.10.0.** Versions npm, Tauri et Cargo de l’app synchronisées. La distribution macOS Apple Silicon regroupe les corrections du jugement et de l’audio ci-dessous et le compositeur de morceaux déjà présent sur main (rock, punk, blues, metal, ballade). Construction du DMG avec le certificat Riffroad existant, sans notarisation Apple ; notes de version et somme SHA-256 pour la release GitHub. Les 471 tests ciblés restent verts, les essais sur matériel réel restant distincts.
 

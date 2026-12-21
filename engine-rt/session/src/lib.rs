@@ -15,6 +15,7 @@ pub mod replay;
 pub mod samples;
 pub mod songwriter;
 pub mod studio;
+pub mod tab;
 mod runner;
 mod session;
 mod take;

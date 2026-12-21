@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use import::{Importer, Job, JobState, Origin, Pipeline, Queue, ORIGIN};
-use opensmith_audio::{list_devices, Engine, EngineConfig, InputKind};
+use opensmith_audio::{list_devices, Engine, EngineConfig, InputKind, Track};
 use opensmith_dsp::{AmpKnobs, AmpModel, ChainParams};
 use opensmith_game::chart::Techniques;
 use opensmith_game::Chart;
@@ -72,7 +72,7 @@ struct SongEntry {
     year: Option<i32>,
     /// Where the notes come from: "audio" (transcribed), "guitarpro", "synth", a plugin's…
     source: String,
-    /// A backing track to play along with.
+    /// A recording is available. A Guitar Pro part without one can still be synthesized.
     has_audio: bool,
     max_difficulty: u32,
     /// Phrase names in order of first appearance (rests aside).
@@ -267,6 +267,11 @@ fn parse_entry(root: &Path, path: &Path, stamp: (SystemTime, u64)) -> Option<Par
     let level_notes = level_notes(&chart);
     let techniques = techniques_played(&chart);
     let chord_names = chord_names(&chart);
+    let has_audio = if chart.meta.source.kind == "guitarpro" {
+        recording(path, &chart, false).is_some()
+    } else {
+        chart.audio.backing.is_some()
+    };
     let entry = SongEntry {
         cover: cover.is_file().then(|| library_id(root, &cover)),
         id: library_id(root, path),
@@ -281,7 +286,7 @@ fn parse_entry(root: &Path, path: &Path, stamp: (SystemTime, u64)) -> Option<Par
         album: chart.meta.album.clone(),
         year: chart.meta.year,
         source: chart.meta.source.kind.clone(),
-        has_audio: chart.audio.backing.is_some(),
+        has_audio,
         max_difficulty: chart.arrangement.max_difficulty,
         phrases,
         phrase_sections,
@@ -651,6 +656,10 @@ async fn library(app: State<'_, App>, known: Option<String>) -> Result<LibraryRe
     let fresh = known.as_deref() != Some(&version);
     if fresh {
         eprintln!("bibliothèque : {} morceau(x) dans {}", songs.len(), app.library.display());
+        let tab = |s: &SongEntry| !s.has_audio && s.source == "guitarpro";
+        if songs.iter().any(|s| tab(s) || s.others.iter().any(tab)) {
+            tauri::async_runtime::spawn_blocking(opensmith_session::tab::prepare);
+        }
     }
     Ok(LibraryRead { version, songs: fresh.then_some(songs) })
 }
@@ -783,6 +792,51 @@ async fn scan_folder(app: State<'_, App>, importer: State<'_, Importer>, path: S
     .map_err(|e| e.to_string())
 }
 
+/// The recording and its optional separate guitar. Prefer a finished mix in the library,
+/// separate stems in the game. A tab still plays if its recording has gone missing.
+fn recording(path: &Path, chart: &Chart, preview: bool) -> Option<(PathBuf, Option<PathBuf>)> {
+    let tab = chart.meta.source.kind == "guitarpro";
+    let file = |name: &Option<String>| {
+        let path = path.with_file_name(name.as_ref()?);
+        (!tab || path.is_file()).then_some(path)
+    };
+    let mix = file(&chart.audio.mix);
+    if preview && let Some(mix) = &mix {
+        return Some((mix.clone(), None));
+    }
+    let guitar = file(&chart.audio.guitar).filter(|p| tab || p.is_file());
+    if let Some(backing) = file(&chart.audio.backing) {
+        return Some((backing, guitar));
+    }
+    if tab {
+        return mix.or(guitar).map(|p| (p, None));
+    }
+    None
+}
+
+fn song_track(path: &Path, chart: &mut Chart, shift: Option<f64>, rate: u32) -> Result<Option<Track>, String> {
+    if let Some((audio, stem)) = recording(path, chart, false) {
+        let track = match stem {
+            Some(guitar) => load_track_with_stem(&audio, &guitar, rate),
+            None => {
+                chart.audio.guitar = None;
+                load_track(&audio, rate)
+            }
+        }
+        .map_err(|e| e.to_string())?;
+        return Ok(Some(match shift {
+            Some(s) => track.transposed(s, f64::from(rate)),
+            None => track,
+        }));
+    }
+    if chart.meta.source.kind != "guitarpro" {
+        return Ok(None);
+    }
+    chart.audio.offset = 0.0;
+    chart.audio.guitar = None;
+    opensmith_session::tab::backing(chart, rate).map_err(str::to_string)
+}
+
 /// Loads a song into the session (count-in position, stopped) and returns its chart as written,
 /// so the highway indexes the same notes as the game.
 #[tauri::command]
@@ -803,19 +857,12 @@ async fn load_song(
         let mut chart = Chart::from_json(&text).map_err(|e| e.to_string())?;
         // Played on the guitar as it is tuned: the chart takes its tuning, the audio follows.
         let shift = guitar.as_ref().and_then(|g| chart.retune_to(&g.strings, &g.name));
-        let track = match (&chart.audio.backing, &chart.audio.guitar) {
-            (Some(name), Some(guitar)) if path.with_file_name(guitar).is_file() => Some(
-                load_track_with_stem(&path.with_file_name(name), &path.with_file_name(guitar), sample_rate)
-                    .map_err(|e| e.to_string())?,
-            ),
-            (Some(name), _) => Some(load_track(&path.with_file_name(name), sample_rate).map_err(|e| e.to_string())?),
-            (None, _) => None,
-        };
-        let track = match (track, shift) {
-            (Some(t), Some(s)) => Some(t.transposed(s, sample_rate as f64)),
-            (t, _) => t,
-        };
+        let track = song_track(&path, &mut chart, shift, sample_rate)?;
         let mut json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        json["audio"]["offset"] = chart.audio.offset.into();
+        if chart.audio.guitar.is_none() {
+            json["audio"]["guitar"] = serde_json::Value::Null;
+        }
         if let Some(s) = shift {
             json["arrangement"]["tuning"] = serde_json::to_value(&chart.arrangement.tuning).map_err(|e| e.to_string())?;
             json["transposed"] = s.into();
@@ -935,10 +982,9 @@ const PREVIEW_FADES: (f64, f64) = (1.5, 2.5);
 #[tauri::command]
 async fn preview_song(app: State<'_, App>, id: Option<String>, gain: f32) -> Result<(), String> {
     let asked = app.previews.fetch_add(1, Ordering::SeqCst) + 1;
-    let Some(id) = id else {
-        app.session.send(Command::Bed { name: None, gain: 0.0 });
-        return Ok(());
-    };
+    // The old preview must fade even when its replacement takes time or fails to load.
+    app.session.send(Command::Bed { name: None, gain: 0.0 });
+    let Some(id) = id else { return Ok(()) };
     let path = resolve(&app.library, &id)?;
     let (samples, rate) = tauri::async_runtime::spawn_blocking(move || preview_of(&path)).await.map_err(|e| e.to_string())??;
     if app.previews.load(Ordering::SeqCst) == asked {
@@ -958,28 +1004,30 @@ fn preview_start(chart: &Chart) -> f64 {
     start.min(chart.meta.duration - PREVIEW_SECONDS).max(0.0)
 }
 
-/// PREVIEW_SECONDS of the recording of the chart at `path` (its mix, or its backing with the
-/// guitar's stem), mono at the files' rate, from `preview_start`, faded in and out.
+/// A short, looping excerpt of the recording or of the selected Guitar Pro part.
 fn preview_of(path: &Path) -> Result<(Vec<f32>, u32), String> {
-    let chart = Chart::from_json(&fs::read_to_string(path).map_err(|e| format!("{} : {e}", path.display()))?).map_err(|e| e.to_string())?;
-    let files: Vec<&String> = match (&chart.audio.mix, &chart.audio.backing, &chart.audio.guitar) {
-        (Some(mix), _, _) => vec![mix],
-        (None, Some(backing), Some(guitar)) if path.with_file_name(guitar).is_file() => vec![backing, guitar],
-        (None, Some(backing), _) => vec![backing],
-        _ => return Err(format!("{} : pas d’enregistrement", path.display())),
-    };
-    let start = preview_start(&chart);
-    let (mut out, rate) = read_excerpt(&path.with_file_name(files[0]), start, PREVIEW_SECONDS).map_err(|e| e.to_string())?;
-    for name in &files[1..] {
-        // The guitar's stem, at the backing's rate (the importer writes both alike).
-        if let Ok((stem, r)) = read_excerpt(&path.with_file_name(name), start, PREVIEW_SECONDS)
+    let mut chart = Chart::load(path).map_err(|e| format!("{} : {e}", path.display()))?;
+    let (mut out, rate, fades) = if let Some((audio, guitar)) = recording(path, &chart, true) {
+        let start = preview_start(&chart);
+        let (mut out, rate) = read_excerpt(&audio, start, PREVIEW_SECONDS).map_err(|e| e.to_string())?;
+        if let Some(guitar) = guitar
+            && let Ok((stem, r)) = read_excerpt(&guitar, start, PREVIEW_SECONDS)
             && r == rate
         {
             out.iter_mut().zip(stem).for_each(|(o, v)| *o += v);
         }
-    }
+        (out, rate, PREVIEW_FADES)
+    } else if chart.meta.source.kind == "guitarpro" {
+        chart.audio.offset = 0.0;
+        let (out, rate) = opensmith_session::tab::preview(&chart, preview_start(&chart), PREVIEW_SECONDS)
+            .ok_or_else(|| format!("{} : tablature vide", path.display()))?;
+        // A short riff may consist of just a few attacks. Keep the first one audible.
+        (out, rate, (0.01, 0.15))
+    } else {
+        return Err(format!("{} : pas d’enregistrement", path.display()));
+    };
     let r = f64::from(rate);
-    let (fade_in, fade_out) = ((PREVIEW_FADES.0 * r) as usize, (PREVIEW_FADES.1 * r) as usize);
+    let (fade_in, fade_out) = ((fades.0 * r).max(1.0) as usize, (fades.1 * r).max(1.0) as usize);
     let n = out.len();
     for (i, v) in out.iter_mut().enumerate() {
         *v *= (i as f32 / fade_in as f32).min(1.0) * ((n - i) as f32 / fade_out as f32).min(1.0);
@@ -1509,6 +1557,110 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("opensmith-app-{name}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_tab_preview_finds_music_even_after_a_long_rest() {
+        let root = scratch("tab-playback");
+        let path = root.join("song_chart.json");
+        let mut tab = Chart::from_json(&chart("Study", "study.gp5")).unwrap();
+        tab.meta.source.kind = "guitarpro".into();
+        tab.meta.duration = 90.0;
+        tab.phrases.push(opensmith_game::chart::Phrase { name: "A".into(), start: 0.0, end: 90.0, max_difficulty: 0 });
+        tab.notes.push(opensmith_game::chart::Note { time: 68.0, string: 0, fret: 3, sustain: 0.25, levels: [0, 0], techniques: None });
+        fs::write(&path, serde_json::to_string(&tab).unwrap()).unwrap();
+
+        // A lead part may rest throughout the usual excerpt. Find its actual notes.
+        let (preview, rate) = preview_of(&path).unwrap();
+        assert!(preview.len() <= 30 * rate as usize);
+        assert!(preview.iter().take(rate as usize / 2).any(|v| v.abs() > 0.01));
+        let part = &Index::of(&root, &Charts::default()).songs[0];
+        assert!(!part.has_audio, "synthesis must not claim there is a recording");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tab_playback_keeps_rests_and_uses_the_retuned_chart_once() {
+        let root = scratch("tab-track");
+        let path = root.join("song_chart.json");
+        let mut tab = Chart::from_json(&chart("Study", "study.gp5")).unwrap();
+        tab.meta.source.kind = "guitarpro".into();
+        tab.meta.duration = 2.0;
+        tab.arrangement.max_difficulty = 1;
+        tab.phrases.push(opensmith_game::chart::Phrase { name: "A".into(), start: 0.0, end: 2.0, max_difficulty: 1 });
+        tab.notes.push(opensmith_game::chart::Note { time: 0.0, string: 1, fret: 7, sustain: 0.3, levels: [0, 0], techniques: None });
+        tab.notes.push(opensmith_game::chart::Note { time: 0.5, string: 0, fret: 3, sustain: 0.2, levels: [1, 1], techniques: None });
+        tab.chord_templates.push(opensmith_game::chart::ChordTemplate {
+            name: "F5".into(), frets: vec![3, 3, 3, -1, -1, -1], fingers: vec![1, 1, 1, -1, -1, -1],
+        });
+        tab.chords.push(opensmith_game::chart::Chord { time: 1.5, template: 0, sustain: 0.0, levels: [0, 1], strum: None, techniques: None });
+        tab.audio.backing = Some("missing.wav".into());
+        tab.audio.guitar = Some("missing-guitar.wav".into());
+        tab.audio.offset = 1.5;
+        let shift = tab.retune_to(&[38, 45, 50, 55, 59, 64], "Drop D");
+        assert_eq!(shift, Some(2.0));
+        let track = song_track(&path, &mut tab, shift, 44_100).unwrap().unwrap();
+        assert_eq!(track.frames(), 88_200);
+        assert_eq!(tab.audio.offset, 0.0);
+        assert!(tab.audio.guitar.is_none() && !track.has_stem());
+        let audible = |a: usize, b: usize| track.samples()[2 * a..2 * b].iter().any(|v| v.abs() > 0.01);
+        assert!(!audible(0, 21_900), "do not play easier alternatives");
+        assert!(audible(22_050, 30_000));
+        assert!(!audible(44_100, 66_000), "keep the rest between the note and chord");
+        assert!(audible(66_150, 73_000));
+        // Open D plus three frets is F2. Transposing the synth a second time would give G2.
+        let mut tuner = opensmith_dsp::TunerAnalyzer::new(opensmith_dsp::TunerConfig {
+            sample_rate: 44_100.0, min_clarity: 0.5, ..Default::default()
+        });
+        let note: Vec<_> = track.samples().chunks_exact(2).skip(23_000).take(tuner.window()).map(|f| f[0]).collect();
+        let pitch = tuner.analyze(&note).expect("a ringing F2").midi;
+        assert!((pitch - 41.0).abs() < 0.2, "heard MIDI {pitch}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_recorded_tab_uses_its_mix_for_preview_and_its_stems_for_practice() {
+        let root = scratch("recorded-tab");
+        let path = root.join("song_chart.json");
+        let mut tab = Chart::from_json(&chart("Study", "study.gp5")).unwrap();
+        tab.meta.source.kind = "guitarpro".into();
+        let recording = root.join("mix.ogg");
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine-rt/session/tests/data/a-then-e.ogg"), &recording).unwrap();
+        tab.audio.mix = Some("mix.ogg".into());
+        fs::write(&path, serde_json::to_string(&tab).unwrap()).unwrap();
+        let (mix, rate) = preview_of(&path).unwrap();
+        assert!(mix.iter().any(|v| v.abs() > 0.01));
+        let track = song_track(&path, &mut tab, None, rate).unwrap().unwrap();
+        assert_eq!(track.samples(), load_track(&recording, rate).unwrap().samples());
+        assert!(Index::of(&root, &Charts::default()).songs[0].has_audio);
+
+        tab.audio.backing = Some("backing.ogg".into());
+        tab.audio.guitar = Some("guitar.ogg".into());
+        fs::copy(&recording, root.join("backing.ogg")).unwrap();
+        fs::copy(&recording, root.join("guitar.ogg")).unwrap();
+        fs::write(&path, serde_json::to_string(&tab).unwrap()).unwrap();
+        assert_eq!(preview_of(&path).unwrap().0, mix, "the preview should not double the mix");
+        let track = song_track(&path, &mut tab, None, rate).unwrap().unwrap();
+        assert!(track.has_stem());
+        fs::remove_file(recording).unwrap();
+        let combined = preview_of(&path).unwrap().0;
+        assert!(combined.iter().zip(&mix).all(|(v, m)| (v - 2.0 * m).abs() < 1e-5));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn silent_charts_and_empty_tabs_do_not_acquire_an_accompaniment() {
+        let root = scratch("no-audio");
+        let path = root.join("song_chart.json");
+        let mut song = Chart::from_json(&chart("Study", "study.gp5")).unwrap();
+        assert!(song_track(&path, &mut song, None, 48_000).unwrap().is_none());
+        song.meta.source.kind = "guitarpro".into();
+        assert!(song_track(&path, &mut song, None, 48_000).unwrap().is_none());
+        fs::write(&path, serde_json::to_string(&song).unwrap()).unwrap();
+        assert!(preview_of(&path).is_err());
+        song.meta.duration = 1e12;
+        assert!(song_track(&path, &mut song, None, 48_000).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
