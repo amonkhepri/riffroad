@@ -166,6 +166,7 @@ mod tests {
         let mut chart = Chart::from_json(include_str!("../../game/tests/fixtures/demo_rock.json")).unwrap();
         chart.arrangement.tuning.strings = Tuning::DROP_D.open_midi.to_vec();
         chart.arrangement.capo = 2;
+        chart.hand_shapes.clear();
         chart.chord_templates =
             vec![ChordTemplate { name: "E5".into(), frets: vec![2, 2, 2, -1, -1, -1], fingers: vec![0, 0, 0, -1, -1, -1] }];
         chart.chords = vec![Chord { time: 2.0, template: 0, sustain: 1.0, levels: [2, 4], strum: None, techniques: None }];
