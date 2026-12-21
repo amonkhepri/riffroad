@@ -35,6 +35,40 @@ export class Perf {
   private readonly panel: HTMLElement;
   private current = { label: '', at: -Infinity };
   private last = 0;
+  private channel: MessageChannel | null = null;
+  private pending = new Map<number, () => void>();
+  private sequence = 0;
+  private pagePending = false;
+
+  private measure(fn: () => void): boolean {
+    if (!this.visible || this.pending.size >= 32) return false;
+    if (!this.channel) {
+      this.channel = new MessageChannel();
+      this.channel.port1.onmessage = ({ data }) => {
+        const callback = this.pending.get(data);
+        this.pending.delete(data);
+        callback?.();
+      };
+    }
+    const id = this.sequence++;
+    this.pending.set(id, fn);
+    this.channel.port2.postMessage(id);
+    return true;
+  }
+
+  private stopMeasuring(): void {
+    if (this.channel) {
+      this.channel.port1.onmessage = null;
+      this.channel.port1.close();
+      this.channel.port2.close();
+      this.channel = null;
+    }
+    this.pending.clear();
+    this.pagePending = false;
+    this.last = 0;
+    this.fps = { frames: 0, since: 0, value: 0 };
+    this.since = { page: 0, events: 0 };
+  }
   private fps = { frames: 0, since: 0, value: 0 };
   /** Since the last frame: the time the page took to lay out and paint it, and the events'. */
   private since = { page: 0, events: 0 };
@@ -44,6 +78,7 @@ export class Perf {
     this.panel.className = 'perf-panel';
     this.panel.hidden = !this.saved();
     doc.body.append(this.panel);
+    (doc.defaultView ?? window).addEventListener('pagehide', () => this.stopMeasuring());
     // On the window: an event sent to it (the tour's Escape) never reaches the document.
     const win = doc.defaultView ?? window;
     win.addEventListener('click', (e) => this.action(labelOf(e.target), e.timeStamp), true);
@@ -54,9 +89,7 @@ export class Perf {
   /** An event's handlers, from its first listener to the task after (what they cost the frame). */
   private handling(): void {
     const start = performance.now();
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => (this.since.events += performance.now() - start);
-    channel.port2.postMessage(null);
+    this.measure(() => (this.since.events += performance.now() - start));
   }
 
   get visible(): boolean {
@@ -65,6 +98,7 @@ export class Perf {
 
   toggle(): void {
     this.panel.hidden = !this.panel.hidden;
+    if (!this.visible) this.stopMeasuring();
     try {
       localStorage.setItem(STORE, this.panel.hidden ? '0' : '1');
     } catch {
@@ -75,12 +109,11 @@ export class Perf {
 
   /** From the event (at `start`, ms) to the next frame shown: what the player waits. */
   private action(label: string, start: number): void {
+    if (!this.visible) return;
     this.current = { label, at: start };
     requestAnimationFrame(() => {
       // Past the frame's paint: a message runs after it.
-      const channel = new MessageChannel();
-      channel.port1.onmessage = () => this.add({ label, ms: performance.now() - start, kind: 'action' });
-      channel.port2.postMessage(null);
+      this.measure(() => this.add({ label, ms: performance.now() - start, kind: 'action' }));
     });
   }
 
@@ -99,11 +132,14 @@ export class Perf {
    * frame come after: timed up to the task that follows.
    */
   worked(parts: Record<string, number>, inside: Record<string, number> = {}): void {
+    if (!this.visible) return;
     this.work = { parts, inside };
     const end = performance.now();
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => (this.since.page += performance.now() - end);
-    channel.port2.postMessage(null);
+    if (this.pagePending) return;
+    this.pagePending = this.measure(() => {
+      this.pagePending = false;
+      this.since.page += performance.now() - end;
+    });
   }
 
   /**
@@ -112,6 +148,7 @@ export class Perf {
    * events, and the rest (the main thread idle: the frame waited on the compositor or the GPU).
    */
   frame(ms: number): void {
+    if (!this.visible) return;
     // The first frame has none before it: its gap is the page's loading.
     const gap = this.last ? ms - this.last : 0;
     this.last = ms;
